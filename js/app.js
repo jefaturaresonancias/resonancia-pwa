@@ -576,6 +576,10 @@ const App = (() => {
 
   // ── INIT ──────────────────────────────────────────────────
   async function init() {
+    // Sistema apagado (30/11/2026): si sistema2 está en modo apagado, tapa
+    // la app con el aviso (js/sistema-apagado.js). En paralelo — en uso
+    // normal no demora el arranque.
+    RailwayAPI.verificarApagado();
     _actualizarFecha();
     _initSetup();
     _initRol();

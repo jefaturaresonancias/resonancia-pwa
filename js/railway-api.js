@@ -12,6 +12,39 @@ const RailwayAPI = (() => {
   const RAILWAY_URL = "https://jefatura-rmn-sistema2-production.up.railway.app";
   const KEY_TOKEN = "railway_token";
 
+  // ── Sistema apagado (30/11/2026) ────────────────────────────────
+  // Con sistema2 en modo apagado (MODO_APAGADO en Railway) cualquier
+  // respuesta trae `apagado: true`: se tapa la app con el aviso de
+  // js/sistema-apagado.js en vez de pedir el PIN o mostrar errores sueltos.
+  function _avisarApagado(json) {
+    if (typeof SistemaApagado !== "undefined") SistemaApagado.mostrar();
+    return new Error((json && json.error) || "Sistema fuera de servicio");
+  }
+
+  // Una sola consulta por carga de página; si falla (sin conexión), se
+  // sigue como siempre — nunca frena el uso normal.
+  let _estadoPromise = null;
+  function _sistemaApagado() {
+    if (!_estadoPromise) {
+      _estadoPromise = fetch(`${RAILWAY_URL}/api/rpc/api_estadoSistema_leer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ args: [] })
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(j => !!(j && j.apagado))
+        .catch(() => false);
+    }
+    return _estadoPromise;
+  }
+
+  /** Al abrir la app: si el sistema está apagado, muestra el aviso. */
+  async function verificarApagado() {
+    const apagado = await _sistemaApagado();
+    if (apagado) _avisarApagado();
+    return apagado;
+  }
+
   async function _login(pin) {
     const resp = await fetch(`${RAILWAY_URL}/api/rpc/api_login`, {
       method: "POST",
@@ -19,7 +52,9 @@ const RailwayAPI = (() => {
       body: JSON.stringify({ args: [pin] })
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return resp.json();
+    const json = await resp.json();
+    if (json && json.apagado) throw _avisarApagado(json);
+    return json;
   }
 
   // Config.cargar() y otras pantallas piden varios RPCs en paralelo
@@ -36,6 +71,8 @@ const RailwayAPI = (() => {
     if (_tokenPromise) return _tokenPromise;
 
     _tokenPromise = (async () => {
+      // Con el sistema apagado no se pide el PIN: se muestra el aviso.
+      if (await _sistemaApagado()) throw _avisarApagado();
       let mensaje = "PIN de acceso:";
       for (let intentos = 0; intentos < 3; intentos++) {
         const pin = prompt(mensaje);
@@ -67,9 +104,16 @@ const RailwayAPI = (() => {
     // de sesión para que rpc() pida el PIN de nuevo y reintente. Antes se
     // cortaba acá con "HTTP 401" y la PWA quedaba trabada (28/9/2026, se
     // vencieron juntos los tokens guardados desde el 27/8).
-    if (resp.status === 401) return { ok: false, error: "Sesión inválida o expirada" };
+    if (resp.status === 401) {
+      // Sistema apagado: el 401 trae `apagado` — aviso en vez de pedir PIN.
+      const j = await resp.json().catch(() => null);
+      if (j && j.apagado) throw _avisarApagado(j);
+      return { ok: false, error: "Sesión inválida o expirada" };
+    }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return resp.json();
+    const json = await resp.json();
+    if (json && json.apagado) throw _avisarApagado(json);
+    return json;
   }
 
   /**
@@ -686,6 +730,7 @@ const RailwayAPI = (() => {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const json = await resp.json();
+    if (json.apagado) throw _avisarApagado(json);
     if (json.ok === false) throw new Error(json.error || 'Error desconocido de Railway');
     return json;
   }
@@ -712,6 +757,7 @@ const RailwayAPI = (() => {
   }
 
   return {
+    verificarApagado,
     rpc, leerRISRango, leerCardiologia, asignar, anular, noRealizado, presente,
     crearAvisoEspera, leerAvisosEspera, marcarAvisoEsperaVisto,
     modificar, turnos, buscar, agenda, slots,
