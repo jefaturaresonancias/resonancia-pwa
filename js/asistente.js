@@ -48,6 +48,12 @@ const Asistente = (() => {
         .as-ejemplos button{text-align:left;background:var(--surface,#fff);border:1px solid var(--border,#d0d7e2);border-radius:8px;
           padding:.45rem .6rem;font-size:.82rem;color:var(--navy,#1a3a5c);cursor:pointer;}
         .as-ejemplos button:hover{border-color:var(--accent,#4a86c8);}
+        .as-accion{border-color:var(--warn,#e65100);background:var(--warn-bg,#fff3e0);}
+        .as-botones{display:flex;gap:.4rem;margin-top:.55rem;flex-wrap:wrap;}
+        .as-botones button{border:none;border-radius:7px;padding:.45rem .7rem;font-weight:700;font-size:.82rem;cursor:pointer;}
+        .as-botones .as-si{background:var(--navy,#1a3a5c);color:#fff;}
+        .as-botones .as-no{background:var(--surface,#fff);color:var(--text-2,#4a5568);border:1px solid var(--border,#d0d7e2);}
+        .as-botones button:disabled{opacity:.5;cursor:default;}
         .as-pie{display:flex;gap:.4rem;padding:.6rem;border-top:1px solid var(--border,#d0d7e2);background:var(--surface,#fff);}
         .as-pie textarea{flex:1;resize:none;border:1px solid var(--border,#d0d7e2);border-radius:8px;padding:.5rem .6rem;
           font:inherit;font-size:.88rem;max-height:90px;}
@@ -86,7 +92,7 @@ const Asistente = (() => {
   function _bienvenida() {
     _msgs().innerHTML = `
       <div class="as-msg as-el">Hola. Te contesto con datos de la agenda y del RIS: cantidades de estudios, internados, turnos libres y pedidos de Piso.</div>
-      <div class="as-ayuda">No escribas nombres ni DNI de pacientes: para eso está la agenda.</div>
+      <div class="as-ayuda">También puedo preparar un bloqueo de agenda (por ejemplo "bloqueá el 25/12 por mantenimiento"); se guarda recién cuando lo confirmás. No escribas nombres ni DNI de pacientes: para eso está la agenda.</div>
       <div class="as-ejemplos">${EJEMPLOS.map((t) => `<button type="button">${esc(t)}</button>`).join("")}</div>`;
     _msgs().querySelectorAll(".as-ejemplos button").forEach((b) => b.addEventListener("click", () => {
       document.getElementById("asistente-texto").value = b.textContent;
@@ -124,6 +130,7 @@ const Asistente = (() => {
       const r = await RailwayAPI.rpc("api_asistente_preguntar", [{ pregunta, historial: _historial }]);
       pensando.remove();
       _agregar(r.respuesta, "as-el");
+      (r.acciones || []).filter((a) => a && a.tipo === "bloqueo").forEach(_tarjetaBloqueo);
       _historial = [..._historial, { rol: "usuario", texto: pregunta }, { rol: "asistente", texto: r.respuesta }].slice(-6);
     } catch (err) {
       pensando.remove();
@@ -133,6 +140,35 @@ const Asistente = (() => {
       document.getElementById("asistente-enviar").disabled = false;
       campo.focus();
     }
+  }
+
+  // Bloqueo propuesto por el asistente (21/12/2026): se guarda recién con
+  // "Confirmar bloqueo", con la misma función de Config → Bloqueos.
+  function _tarjetaBloqueo(a) {
+    const div = document.createElement("div");
+    div.className = "as-msg as-el as-accion";
+    div.innerHTML = `<strong>🔒 Bloquear la agenda</strong>
+${esc(a.dia || "")} ${esc(a.fecha)}, de ${esc(a.horaDesde)} a ${esc(a.horaHasta)}
+Motivo: ${esc(a.concepto)}${a.pacientesYaCitados ? `
+⚠️ Ya hay ${Number(a.pacientesYaCitados)} paciente(s) citado(s) en ese horario: el bloqueo no cancela sus turnos.` : ""}
+<div class="as-botones"><button type="button" class="as-si">Confirmar bloqueo</button><button type="button" class="as-no">Cancelar</button></div>`;
+    _msgs().appendChild(div);
+    _msgs().scrollTop = _msgs().scrollHeight;
+    const botones = div.querySelector(".as-botones");
+    const si = div.querySelector(".as-si");
+    const no = div.querySelector(".as-no");
+    no.addEventListener("click", () => { botones.textContent = "Cancelado: no se bloqueó nada."; });
+    si.addEventListener("click", async () => {
+      si.disabled = true; no.disabled = true; si.textContent = "Guardando…";
+      try {
+        await RailwayAPI.guardarAgendaBloqueo({ fecha: a.fecha, horaDesde: a.horaDesde, horaHasta: a.horaHasta, concepto: a.concepto });
+        botones.textContent = "✅ Bloqueo guardado. Lo ves en Config → Bloqueos.";
+        if (typeof App !== "undefined" && App.refrescarAgenda) App.refrescarAgenda();
+      } catch (err) {
+        si.disabled = false; no.disabled = false; si.textContent = "Confirmar bloqueo";
+        _agregar("No se pudo guardar el bloqueo: " + err.message, "as-el as-error");
+      }
+    });
   }
 
   // App lo llama cada vez que cambia el rol (o al volver a elegir rol, con "").
