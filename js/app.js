@@ -316,6 +316,8 @@ const App = (() => {
     if (!navBtn || navBtn.style.display === "none") defaultView = "agenda";
 
     showView(defaultView);
+    // Globo del asistente (21/12/2026): solo jefatura y admin.
+    if (typeof Asistente !== "undefined") Asistente.actualizar(rol);
   }
 
   // ── PIN de jefatura ──────────────────────────────────────
@@ -530,6 +532,7 @@ const App = (() => {
 
     document.getElementById("btn-cambiar-rol").addEventListener("click", () => {
       Config.setRol("");
+      if (typeof Asistente !== "undefined") Asistente.actualizar("");
       document.getElementById("screen-rol").classList.remove("hidden");
       document.getElementById("screen-pin").classList.add("hidden");
       document.getElementById("app").classList.add("hidden");
