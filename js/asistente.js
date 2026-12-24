@@ -2,14 +2,17 @@
 // Botón redondo abajo a la derecha, solo para los roles jefatura y admin
 // (a pedido: "por ahora"). Abre un chat que le pregunta al asistente de
 // sistema2 (api_asistente_preguntar, Gemini): cantidades de estudios de la
-// agenda + RIS, primer turno libre de un estudio y pedidos de Piso. Solo
-// lectura; las respuestas no traen nombres ni DNI.
+// agenda + RIS, primer turno libre de un estudio y pedidos de Piso. Desde el
+// 23/12/2026 también preparaciones de los estudios, bioseguridad y uso de
+// los sistemas, y registra fallas o recomendaciones (tarjeta "Registrar").
+// Las respuestas no traen nombres ni DNI.
 const Asistente = (() => {
   const ROLES = ["jefatura", "admin"];
   const EJEMPLOS = [
     "¿Cuántas pelvis hay esta semana?",
-    "¿Cuántos internados hay mañana?",
     "¿Primer turno libre para cerebro con contraste?",
+    "¿Qué preparación lleva abdomen con contraste?",
+    "¿Qué objetos no pueden entrar a la sala del resonador?",
   ];
   let _historial = [];
   let _enviando = false;
@@ -61,10 +64,10 @@ const Asistente = (() => {
         .as-pie button{border:none;border-radius:8px;background:var(--navy,#1a3a5c);color:#fff;padding:0 .85rem;font-weight:600;cursor:pointer;}
         .as-pie button:disabled{opacity:.5;cursor:default;}
       </style>
-      <button id="asistente-boton" class="hidden" type="button" aria-label="Abrir el asistente de agenda" title="Asistente de agenda">💬</button>
-      <div id="asistente-panel" class="hidden" role="dialog" aria-label="Asistente de agenda">
+      <button id="asistente-boton" class="hidden" type="button" aria-label="Abrir el asistente" title="Asistente del servicio">💬</button>
+      <div id="asistente-panel" class="hidden" role="dialog" aria-label="Asistente del servicio">
         <div class="as-cab">
-          <strong>Asistente de agenda</strong>
+          <strong>Asistente del servicio</strong>
           <button type="button" id="asistente-nueva" title="Empezar una charla nueva" aria-label="Charla nueva">🧹</button>
           <button type="button" id="asistente-cerrar" title="Cerrar" aria-label="Cerrar">✕</button>
         </div>
@@ -91,8 +94,8 @@ const Asistente = (() => {
 
   function _bienvenida() {
     _msgs().innerHTML = `
-      <div class="as-msg as-el">Hola. Te contesto con datos de la agenda y del RIS: cantidades de estudios, internados, turnos libres y pedidos de Piso.</div>
-      <div class="as-ayuda">También puedo preparar un bloqueo de agenda (por ejemplo "bloqueá el 25/12 por mantenimiento"); se guarda recién cuando lo confirmás. No escribas nombres ni DNI de pacientes: para eso está la agenda.</div>
+      <div class="as-msg as-el">Hola. Te contesto sobre la agenda y el RIS (cantidades de estudios, internados, turnos libres, pedidos de Piso), las preparaciones de los estudios, bioseguridad y cómo se usan los sistemas.</div>
+      <div class="as-ayuda">También puedo preparar un bloqueo de agenda ("bloqueá el 25/12 por mantenimiento") o registrar una falla o una recomendación ("el sobre no imprime"); se guardan recién cuando lo confirmás. No escribas nombres ni DNI de pacientes.</div>
       <div class="as-ejemplos">${EJEMPLOS.map((t) => `<button type="button">${esc(t)}</button>`).join("")}</div>`;
     _msgs().querySelectorAll(".as-ejemplos button").forEach((b) => b.addEventListener("click", () => {
       document.getElementById("asistente-texto").value = b.textContent;
@@ -130,7 +133,10 @@ const Asistente = (() => {
       const r = await RailwayAPI.rpc("api_asistente_preguntar", [{ pregunta, historial: _historial }]);
       pensando.remove();
       _agregar(r.respuesta, "as-el");
-      (r.acciones || []).filter((a) => a && a.tipo === "bloqueo").forEach(_tarjetaBloqueo);
+      (r.acciones || []).forEach((a) => {
+        if (a && a.tipo === "bloqueo") _tarjetaBloqueo(a);
+        else if (a && a.tipo === "reporte") _tarjetaReporte(a);
+      });
       _historial = [..._historial, { rol: "usuario", texto: pregunta }, { rol: "asistente", texto: r.respuesta }].slice(-6);
     } catch (err) {
       pensando.remove();
@@ -142,32 +148,66 @@ const Asistente = (() => {
     }
   }
 
-  // Bloqueo propuesto por el asistente (21/12/2026): se guarda recién con
-  // "Confirmar bloqueo", con la misma función de Config → Bloqueos.
-  function _tarjetaBloqueo(a) {
+  // Tarjeta con "confirmar / cancelar" para lo que el asistente propone:
+  // nada se guarda hasta que tocan el botón. cuerpoHtml ya viene escapado;
+  // confirmar() devuelve el texto que queda en lugar de los botones.
+  function _tarjeta({ cuerpoHtml, textoSi, textoCancelado, errorTitulo, confirmar }) {
     const div = document.createElement("div");
     div.className = "as-msg as-el as-accion";
-    div.innerHTML = `<strong>🔒 Bloquear la agenda</strong>
-${esc(a.dia || "")} ${esc(a.fecha)}, de ${esc(a.horaDesde)} a ${esc(a.horaHasta)}
-Motivo: ${esc(a.concepto)}${a.pacientesYaCitados ? `
-⚠️ Ya hay ${Number(a.pacientesYaCitados)} paciente(s) citado(s) en ese horario: el bloqueo no cancela sus turnos.` : ""}
-<div class="as-botones"><button type="button" class="as-si">Confirmar bloqueo</button><button type="button" class="as-no">Cancelar</button></div>`;
+    div.innerHTML = cuerpoHtml +
+      `<div class="as-botones"><button type="button" class="as-si">${esc(textoSi)}</button><button type="button" class="as-no">Cancelar</button></div>`;
     _msgs().appendChild(div);
     _msgs().scrollTop = _msgs().scrollHeight;
     const botones = div.querySelector(".as-botones");
     const si = div.querySelector(".as-si");
     const no = div.querySelector(".as-no");
-    no.addEventListener("click", () => { botones.textContent = "Cancelado: no se bloqueó nada."; });
+    no.addEventListener("click", () => { botones.textContent = textoCancelado; });
     si.addEventListener("click", async () => {
       si.disabled = true; no.disabled = true; si.textContent = "Guardando…";
       try {
-        await RailwayAPI.guardarAgendaBloqueo({ fecha: a.fecha, horaDesde: a.horaDesde, horaHasta: a.horaHasta, concepto: a.concepto });
-        botones.textContent = "✅ Bloqueo guardado. Lo ves en Config → Bloqueos.";
-        if (typeof App !== "undefined" && App.refrescarAgenda) App.refrescarAgenda();
+        botones.textContent = await confirmar();
       } catch (err) {
-        si.disabled = false; no.disabled = false; si.textContent = "Confirmar bloqueo";
-        _agregar("No se pudo guardar el bloqueo: " + err.message, "as-el as-error");
+        si.disabled = false; no.disabled = false; si.textContent = textoSi;
+        _agregar(errorTitulo + ": " + err.message, "as-el as-error");
       }
+    });
+  }
+
+  // Bloqueo propuesto por el asistente (21/12/2026): se guarda recién con
+  // "Confirmar bloqueo", con la misma función de Config → Bloqueos.
+  function _tarjetaBloqueo(a) {
+    _tarjeta({
+      cuerpoHtml: `<strong>🔒 Bloquear la agenda</strong>
+${esc(a.dia || "")} ${esc(a.fecha)}, de ${esc(a.horaDesde)} a ${esc(a.horaHasta)}
+Motivo: ${esc(a.concepto)}${a.pacientesYaCitados ? `
+⚠️ Ya hay ${Number(a.pacientesYaCitados)} paciente(s) citado(s) en ese horario: el bloqueo no cancela sus turnos.` : ""}`,
+      textoSi: "Confirmar bloqueo",
+      textoCancelado: "Cancelado: no se bloqueó nada.",
+      errorTitulo: "No se pudo guardar el bloqueo",
+      confirmar: async () => {
+        await RailwayAPI.guardarAgendaBloqueo({ fecha: a.fecha, horaDesde: a.horaDesde, horaHasta: a.horaHasta, concepto: a.concepto });
+        if (typeof App !== "undefined" && App.refrescarAgenda) App.refrescarAgenda();
+        return "✅ Bloqueo guardado. Lo ves en Config → Bloqueos.";
+      },
+    });
+  }
+
+  // Falla o recomendación (23/12/2026): se guarda recién con "Registrar"
+  // (api_asistente_registrarReporte) y ahí le llega el aviso a jefatura.
+  function _tarjetaReporte(a) {
+    const esRecomendacion = a.clase === "recomendacion";
+    _tarjeta({
+      cuerpoHtml: `<strong>${esRecomendacion ? "💡 Registrar recomendación" : "🛠️ Registrar falla"}</strong>
+Sistema: ${esc(a.sistema)}
+${esc(a.descripcion)}`,
+      textoSi: "Registrar",
+      textoCancelado: "Cancelado: no se registró nada.",
+      errorTitulo: "No se pudo registrar",
+      confirmar: async () => {
+        const rol = typeof Config !== "undefined" && Config.getRol ? Config.getRol() : "";
+        const r = await RailwayAPI.rpc("api_asistente_registrarReporte", [{ tipo: a.clase, sistema: a.sistema, descripcion: a.descripcion, rol }]);
+        return `✅ Registrado (#${Number(r.id)}).` + (r.avisado ? " Jefatura ya recibió el aviso." : "");
+      },
     });
   }
 
